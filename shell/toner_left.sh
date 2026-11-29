@@ -34,6 +34,15 @@ bar() {
   printf "${color}%s\033[90m%s\033[0m" "$filled_str" "$empty_str"
 }
 
+read -r toner_save quality < <(
+  lpoptions -p Samsung-M283x -l 2>/dev/null | awk '
+    /^TonerSaveMode\// { for (i=1; i<=NF; i++) if ($i ~ /^\*/) { sub(/^\*/, "", $i); ts=$i } }
+    /^Quality\//       { for (i=1; i<=NF; i++) if ($i ~ /^\*/) { sub(/^\*/, "", $i); q=$i } }
+    END                { print (ts ? ts : "unknown"), (q ? q : "unknown") }
+  '
+)
+
 echo "Samsung M283x Supply Levels"
 printf "  %-8s %s %3d%% (%d pages printed)\n" "Toner:" "$(bar "$toner_rem")" "$toner_rem" "$toner_cnt"
-printf "  %-8s %s %3d%%\n"            "Drum:"  "$(bar "$drum_rem")"  "$drum_rem"
+printf "  %-8s %s %3d%%\n"                    "Drum:"  "$(bar "$drum_rem")"  "$drum_rem"
+printf "  %-8s %s (%s)\n"                     "Mode:"  "$toner_save" "$quality"
