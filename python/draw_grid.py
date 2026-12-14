@@ -45,13 +45,57 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Display the resulting image after saving.",
     )
 
+    nb_group = parser.add_argument_group("Notebook & Quadrillage")
+    nb_group.add_argument(
+        "--nb-width",
+        type=float,
+        default=90.0,
+        help="Notebook width in mm.",
+    )
+    nb_group.add_argument(
+        "--nb-height",
+        type=float,
+        default=140.0,
+        help="Notebook height in mm.",
+    )
+    nb_group.add_argument(
+        "--square-mm",
+        type=float,
+        default=5.0,
+        help="Quadrillage square size in mm.",
+    )
+    nb_group.add_argument(
+        "--margin-mm",
+        type=float,
+        default=5.0,
+        help="Page margin on each side in mm.",
+    )
+    nb_group.add_argument(
+        "--group-size",
+        type=int,
+        default=2,
+        help="Quadrillage squares per major grid cell.",
+    )
+    nb_group.add_argument(
+        "--orientation",
+        choices=["auto", "portrait", "landscape"],
+        default="auto",
+        help="Notebook orientation (auto matches photo).",
+    )
+    nb_group.add_argument(
+        "--fit-mode",
+        choices=["crop", "fit"],
+        default="crop",
+        help="crop: center-crop photo to notebook grid aspect; fit: keep whole photo inside usable area.",
+    )
+
     geom_group = parser.add_argument_group("Grid Geometry")
     geom_group.add_argument(
         "-c",
         "--cols",
         type=int,
         default=None,
-        help="Number of columns (default: 4 with square cells if no geometry option is given).",
+        help="Number of columns (if no --cols/--rows/--cell-size is given, notebook mode 9x14 cm with 5x5 mm quadrillage and 2x2 per cell is used).",
     )
     geom_group.add_argument(
         "-r",
@@ -116,8 +160,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     style_group.add_argument(
         "--subdivisions",
         type=int,
-        default=1,
-        help="Subdivide each cell into NxN smaller cells (e.g. 2 for halves).",
+        default=None,
+        help="Subdivide each cell into NxN smaller cells (default: --group-size in notebook mode, 1 in manual mode).",
     )
 
     label_group = parser.add_argument_group("Coordinate Labels")
@@ -178,6 +222,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     args = parser.parse_args(argv)
 
+    if args.nb_width <= 0:
+        parser.error("--nb-width must be positive.")
+    if args.nb_height <= 0:
+        parser.error("--nb-height must be positive.")
+    if args.square_mm <= 0:
+        parser.error("--square-mm must be positive.")
+    if args.margin_mm < 0:
+        parser.error("--margin-mm must be >= 0.")
+    if args.group_size < 1:
+        parser.error("--group-size must be >= 1.")
     if args.cell_size is not None and (args.cols is not None or args.rows is not None):
         parser.error("--cell-size cannot be combined with --cols or --rows.")
     if args.cell_size is not None and args.cell_size <= 0:
@@ -186,7 +240,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--cols must be positive.")
     if args.rows is not None and args.rows <= 0:
         parser.error("--rows must be positive.")
-    if args.subdivisions < 1:
+    if args.subdivisions is not None and args.subdivisions < 1:
         parser.error("--subdivisions must be >= 1.")
     if args.thickness < 1:
         parser.error("--thickness must be >= 1.")
@@ -211,6 +265,90 @@ def parse_rgba(color_str: str, opacity: float) -> tuple[int, int, int, int]:
     rgb = ImageColor.getrgb(color_str)
     alpha = int(round(max(0.0, min(1.0, opacity)) * 255))
     return (rgb[0], rgb[1], rgb[2], alpha)
+
+
+def compute_notebook_grid(
+    img_w: int,
+    img_h: int,
+    nb_width: float,
+    nb_height: float,
+    square_mm: float,
+    margin_mm: float,
+    group_size: int,
+    orientation: str,
+    fit_mode: str,
+) -> dict[str, float | int]:
+    """Compute major/minor grid dimensions matching a physical notebook and quadrillage."""
+    page_w = min(nb_width, nb_height)
+    page_h = max(nb_width, nb_height)
+
+    use_landscape = orientation == "landscape" or (
+        orientation == "auto" and img_w > img_h
+    )
+    if use_landscape:
+        page_w, page_h = page_h, page_w
+
+    usable_w = max(square_mm, page_w - 2.0 * margin_mm)
+    usable_h = max(square_mm, page_h - 2.0 * margin_mm)
+
+    max_small_cols = max(1, int(usable_w // square_mm))
+    max_small_rows = max(1, int(usable_h // square_mm))
+
+    max_major_cols = max(1, max_small_cols // group_size)
+    max_major_rows = max(1, max_small_rows // group_size)
+
+    if fit_mode == "crop":
+        small_cols = max_major_cols * group_size
+        small_rows = max_major_rows * group_size
+        return {
+            "usable_w": small_cols * square_mm,
+            "usable_h": small_rows * square_mm,
+            "major_cols": max_major_cols,
+            "major_rows": max_major_rows,
+            "small_cols": small_cols,
+            "small_rows": small_rows,
+            "exact_cols": float(max_major_cols),
+            "exact_rows": float(max_major_rows),
+        }
+
+    img_aspect = img_w / img_h
+    max_aspect = max_major_cols / max_major_rows
+    if img_aspect >= max_aspect:
+        exact_cols = float(max_major_cols)
+        exact_rows = max_major_cols / img_aspect
+    else:
+        exact_rows = float(max_major_rows)
+        exact_cols = max_major_rows * img_aspect
+
+    return {
+        "usable_w": max_major_cols * group_size * square_mm,
+        "usable_h": max_major_rows * group_size * square_mm,
+        "major_cols": math.ceil(exact_cols),
+        "major_rows": math.ceil(exact_rows),
+        "small_cols": round(exact_cols * group_size, 1),
+        "small_rows": round(exact_rows * group_size, 1),
+        "exact_cols": exact_cols,
+        "exact_rows": exact_rows,
+    }
+
+
+def crop_to_aspect(img: Image.Image, target_aspect: float) -> Image.Image:
+    """Center-crop an image to the given width/height aspect ratio."""
+    img_w, img_h = img.size
+    img_aspect = img_w / img_h
+    if abs(img_aspect - target_aspect) < 1e-6:
+        return img
+
+    if img_aspect > target_aspect:
+        crop_h = img_h
+        crop_w = max(1, min(img_w, round(img_h * target_aspect)))
+    else:
+        crop_w = img_w
+        crop_h = max(1, min(img_h, round(img_w / target_aspect)))
+
+    left = (img_w - crop_w) // 2
+    top = (img_h - crop_h) // 2
+    return img.crop((left, top, left + crop_w, top + crop_h))
 
 
 def compute_grid_lines(
@@ -415,12 +553,14 @@ def add_labels(
         for i in range(len(x_lines) - 1):
             cx = margin + (x_lines[i] + x_lines[i + 1]) / 2.0
             cy = margin / 2.0
-            draw.text((cx, cy), col_label(i), fill=text_color, font=font, anchor="mm")
+            if cx < canvas.width:
+                draw.text((cx, cy), col_label(i), fill=text_color, font=font, anchor="mm")
 
         for j in range(len(y_lines) - 1):
             cx = margin / 2.0
             cy = margin + (y_lines[j] + y_lines[j + 1]) / 2.0
-            draw.text((cx, cy), str(j + 1), fill=text_color, font=font, anchor="mm")
+            if cy < canvas.height:
+                draw.text((cx, cy), str(j + 1), fill=text_color, font=font, anchor="mm")
 
         return canvas
 
@@ -432,12 +572,14 @@ def add_labels(
     for i in range(len(x_lines) - 1):
         lx = x_lines[i] + pad
         ly = (y_lines[0] if y_lines else 0) + pad
-        draw.text((lx, ly), col_label(i), fill=text_color, font=font, anchor="lt")
+        if lx < width:
+            draw.text((lx, ly), col_label(i), fill=text_color, font=font, anchor="lt")
 
     for j in range(1, len(y_lines) - 1):
         lx = (x_lines[0] if x_lines else 0) + pad
         ly = y_lines[j] + pad
-        draw.text((lx, ly), str(j + 1), fill=text_color, font=font, anchor="lt")
+        if ly < height:
+            draw.text((lx, ly), str(j + 1), fill=text_color, font=font, anchor="lt")
 
     return img
 
@@ -480,15 +622,51 @@ def main(argv: list[str] | None = None) -> int:
             blur=args.blur,
         )
 
-    width, height = img.size
-    x_lines, y_lines = compute_grid_lines(
-        width=width,
-        height=height,
-        cols=args.cols,
-        rows=args.rows,
-        cell_size=args.cell_size,
-        center=args.center,
-    )
+    manual_mode = any(v is not None for v in (args.cols, args.rows, args.cell_size))
+    if not manual_mode:
+        grid = compute_notebook_grid(
+            img_w=img.width,
+            img_h=img.height,
+            nb_width=args.nb_width,
+            nb_height=args.nb_height,
+            square_mm=args.square_mm,
+            margin_mm=args.margin_mm,
+            group_size=args.group_size,
+            orientation=args.orientation,
+            fit_mode=args.fit_mode,
+        )
+        if args.fit_mode == "crop":
+            img = crop_to_aspect(img, grid["major_cols"] / grid["major_rows"])
+        cell_size = img.width / grid["exact_cols"]
+        x_lines = [i * cell_size for i in range(grid["major_cols"] + 1)]
+        y_lines = [j * cell_size for j in range(grid["major_rows"] + 1)]
+        subdivisions = args.group_size if args.subdivisions is None else args.subdivisions
+        exact_cols_str = (
+            f"{grid['exact_cols']:.1f}".rstrip("0").rstrip(".")
+            if args.fit_mode == "fit"
+            else str(grid["major_cols"])
+        )
+        exact_rows_str = (
+            f"{grid['exact_rows']:.1f}".rstrip("0").rstrip(".")
+            if args.fit_mode == "fit"
+            else str(grid["major_rows"])
+        )
+        print(
+            f"Notebook grid: usable {round(grid['usable_w'])}x{round(grid['usable_h'])} mm, "
+            f"{exact_cols_str}x{exact_rows_str} major "
+            f"({grid['small_cols']}x{grid['small_rows']} x {args.square_mm:g}mm)"
+        )
+    else:
+        width, height = img.size
+        x_lines, y_lines = compute_grid_lines(
+            width=width,
+            height=height,
+            cols=args.cols,
+            rows=args.rows,
+            cell_size=args.cell_size,
+            center=args.center,
+        )
+        subdivisions = 1 if args.subdivisions is None else args.subdivisions
 
     img = draw_grid_overlay(
         img=img,
@@ -500,7 +678,7 @@ def main(argv: list[str] | None = None) -> int:
         dashed=args.dashed,
         dash_length=args.dash_length,
         diagonals=args.diagonals,
-        subdivisions=args.subdivisions,
+        subdivisions=subdivisions,
         border=args.border,
     )
 
