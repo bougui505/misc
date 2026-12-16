@@ -324,6 +324,10 @@ elif mode == 'from':
         sys.exit(1)
         
     if cols_to_query:
+        missing = [c for c in cols_to_query if c not in all_cols]
+        if missing:
+            sys.stderr.write(f"Error: Key(s) not found in database: {', '.join(missing)}\n")
+            sys.exit(1)
         cols = [c for c in cols_to_query if c in all_cols]
     else:
         cols = all_cols
@@ -632,12 +636,16 @@ fi
 
 # Smart field filtering
 FILTER_FIELDS=""
+USED_FIELDS_CSV=""
 if [[ $TOREC == 0 && $KEYS == 0 && $TOCSV == 0 ]]; then
     # Detect fields used in the script: rec["field"] or rec['field']
     USED_FIELDS=$(echo "$1" | grep -oP "rec\[\s*['\"]\K[^'\"]+(?=['\"]\s*\])" | sort -u || true)
-    # If the script iterates over all fields or uses printrec, we can't filter
-    if [[ -n $USED_FIELDS ]] && ! echo "$1" | grep -qE "printrec|field\s+in\s+rec"; then
-        FILTER_FIELDS=$(echo "$USED_FIELDS" | paste -sd '|' -)
+    if [[ -n $USED_FIELDS ]]; then
+        USED_FIELDS_CSV=$(echo "$USED_FIELDS" | paste -sd, -)
+        # If the script iterates over all fields or uses printrec, we can't filter
+        if ! echo "$1" | grep -qE "printrec|field\s+in\s+rec"; then
+            FILTER_FIELDS=$(echo "$USED_FIELDS" | paste -sd '|' -)
+        fi
     fi
 fi
 
@@ -972,12 +980,26 @@ else if ((substr($0, 1, 1) == "+" || substr($0, 1, 1) == "\\") && _last_key != "
 else if (index($0, "=") > 0){
     _last_key = $1
     rec[_last_key] = substr($0, length(_last_key) + 2)
+    if (_used_fields != "") _seen_keys[_last_key] = 1
 }
 else{
     _last_key=""
 }
 }
 END{
+if (_used_fields != "" && nr > 0) {
+    _n_uf = split(_used_fields, _uf_arr, ",")
+    _missing_keys = ""
+    for (_i = 1; _i <= _n_uf; _i++) {
+        if (!(_uf_arr[_i] in _seen_keys)) {
+            _missing_keys = (_missing_keys == "" ? _uf_arr[_i] : _missing_keys ", " _uf_arr[_i])
+        }
+    }
+    if (_missing_keys != "") {
+        print "Error: Key(s) not found: " _missing_keys > "/dev/stderr"
+        exit 1
+    }
+}
 EOF
 )
 
@@ -999,21 +1021,21 @@ if [[ $IS_DB -eq 1 ]]; then
         exit 0
     fi
 
-    USED_FIELDS_CSV=""
-    if [[ -n $USED_FIELDS ]] && ! echo "$1" | grep -qE "printrec|field\s+in\s+rec"; then
-        USED_FIELDS_CSV=$(echo "$USED_FIELDS" | paste -sd, -)
+    DB_USED_FIELDS_CSV=""
+    if [[ -n $FILTER_FIELDS ]]; then
+        DB_USED_FIELDS_CSV="$USED_FIELDS_CSV"
     fi
     
-    python3 "$MYTMP/helper.py" from "$FILENAMES" "$WHERE_CLAUSE" "$USED_FIELDS_CSV" | $AWK_BIN -v seed=$RANDOM -v SAMPLE=$SAMPLE -v $V -F"=" "$FULL_AWK_SCRIPT"
+    python3 "$MYTMP/helper.py" from "$FILENAMES" "$WHERE_CLAUSE" "$DB_USED_FIELDS_CSV" | $AWK_BIN -v seed=$RANDOM -v SAMPLE=$SAMPLE -v _used_fields="$USED_FIELDS_CSV" -v $V -F"=" "$FULL_AWK_SCRIPT"
 else
     if [[ -n $FILTER_FIELDS ]]; then
         FILTER_PROG='$0 == "--" { print; m = 0; next } /^[+\\]/ { if (m) print; next } { if ($0 ~ pat) { m = 1; print } else { m = 0 } }'
         if [[ -z $FILENAMES ]]; then
-            gawk -v pat="^($FILTER_FIELDS)=" "$FILTER_PROG" | $AWK_BIN -v seed=$RANDOM -v SAMPLE=$SAMPLE -v $V -F"=" "$FULL_AWK_SCRIPT"
+            gawk -v pat="^($FILTER_FIELDS)=" "$FILTER_PROG" | $AWK_BIN -v seed=$RANDOM -v SAMPLE=$SAMPLE -v _used_fields="$USED_FIELDS_CSV" -v $V -F"=" "$FULL_AWK_SCRIPT"
         else
-            gawk -v pat="^($FILTER_FIELDS)=" "$FILTER_PROG" $FILENAMES | $AWK_BIN -v seed=$RANDOM -v SAMPLE=$SAMPLE -v $V -F"=" "$FULL_AWK_SCRIPT"
+            gawk -v pat="^($FILTER_FIELDS)=" "$FILTER_PROG" $FILENAMES | $AWK_BIN -v seed=$RANDOM -v SAMPLE=$SAMPLE -v _used_fields="$USED_FIELDS_CSV" -v $V -F"=" "$FULL_AWK_SCRIPT"
         fi
     else
-        $AWK_BIN -v seed=$RANDOM -v SAMPLE=$SAMPLE -v $V -F"=" "$FULL_AWK_SCRIPT" $FILENAMES
+        $AWK_BIN -v seed=$RANDOM -v SAMPLE=$SAMPLE -v _used_fields="$USED_FIELDS_CSV" -v $V -F"=" "$FULL_AWK_SCRIPT" $FILENAMES
     fi
 fi
