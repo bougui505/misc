@@ -118,7 +118,24 @@ print()
 
 if [ "$QUOTA_ONLY" -eq 0 ] && [ -f "$CO2_SCRIPT" ]; then
     if [ "$#" -eq 0 ]; then
+        SINCE_30D="$(date -d "30 days ago" +%Y-%m-%d)"
         SINCE_DATE="$(date -d "2 days ago" +%Y-%m-%d)"
+        python3 "$CO2_SCRIPT" --by-date --since "$SINCE_30D" | python3 -c '
+import os, re, sys
+use_color = sys.stdout.isatty() or os.environ.get("FORCE_COLOR") == "1"
+for line in sys.stdin:
+    m = re.match(r"^\s*Your daily avg \((\d+) active day\(s\)\):\s+([\d.]+) Wh/day \(([\d.]+) gCO2eq/day\)", line)
+    if m:
+        days, wh, g = m.group(1), m.group(2), float(m.group(3))
+        pct = (g / 5479.45) * 100.0
+        if use_color:
+            color = "\033[31m" if pct >= 5.0 else ("\033[33m" if pct >= 2.5 else "\033[32m")
+            reset = "\033[0m"
+        else:
+            color = reset = ""
+        print(f"Last 30d daily avg ({days} active day(s)): {wh} Wh/day ({g:.2f} gCO2eq/day) | {color}{pct:.2f}% budget{reset}")
+        break
+'
         if [ -t 1 ]; then
             FORCE_COLOR=1 python3 "$CO2_SCRIPT" --by-date --since "$SINCE_DATE" | sed -n '/^Daily breakdown/,$p'
         else
