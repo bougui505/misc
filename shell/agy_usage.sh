@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Display Antigravity (agy) account quota usage.
-# Usage: agy_usage.sh [--raw | --json]
+# Display Antigravity (agy) account quota usage and CO2eq estimate.
+# Usage: agy_usage.sh [--raw | --json | --quota-only] [estimate_agy_co2.py options...]
+
+CO2_SCRIPT="/home/bougui/source/misc/python/estimate_agy_co2.py"
+QUOTA_ONLY=0
 
 if ! command -v agy >/dev/null 2>&1; then
     echo "Error: 'agy' CLI not found in PATH." >&2
@@ -16,18 +19,20 @@ case "${1:-}" in
     --json)
         exec agy usage --json
         ;;
+    --quota-only)
+        QUOTA_ONLY=1
+        shift
+        ;;
     -h|--help)
-        echo "Usage: $(basename "$0") [--raw | --json]"
-        echo "  (default)  Formatted quota summary with progress bars"
-        echo "  --raw      Run 'agy usage' directly"
-        echo "  --json     Output raw JSON from 'agy usage --json'"
+        echo "Usage: $(basename "$0") [--raw | --json | --quota-only] [co2 options...]"
+        echo "  (default)     Formatted quota summary + energy/CO2eq estimate"
+        echo "  --raw         Run 'agy usage' directly"
+        echo "  --json        Output raw JSON from 'agy usage --json'"
+        echo "  --quota-only  Show only the quota summary"
+        echo "  co2 options   Passed to estimate_agy_co2.py (e.g. --by-date, --last-week)"
         exit 0
         ;;
-    "")
-        ;;
     *)
-        echo "Unknown option: $1" >&2
-        exit 1
         ;;
 esac
 
@@ -110,3 +115,16 @@ for g in groups:
         print(f"  {bname:<26} [{bar}] {pct:3d}%  (resets: {reset_str}{pace_info})")
 print()
 '
+
+if [ "$QUOTA_ONLY" -eq 0 ] && [ -f "$CO2_SCRIPT" ]; then
+    if [ "$#" -eq 0 ]; then
+        SINCE_DATE="$(date -d "2 days ago" +%Y-%m-%d)"
+        if [ -t 1 ]; then
+            FORCE_COLOR=1 python3 "$CO2_SCRIPT" --by-date --since "$SINCE_DATE" | sed -n '/^Daily breakdown/,$p'
+        else
+            python3 "$CO2_SCRIPT" --by-date --since "$SINCE_DATE" | sed -n '/^Daily breakdown/,$p'
+        fi
+    else
+        python3 "$CO2_SCRIPT" "$@"
+    fi
+fi
