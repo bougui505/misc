@@ -13,8 +13,8 @@ import signal
 import subprocess
 import sys
 
-from PyQt6.QtCore import QRectF, Qt, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QColor, QCursor, QFont, QIcon, QPainter, QPen, QPixmap
+from PyQt6.QtCore import QEvent, QRectF, Qt, QThread, QTimer, pyqtSignal
+from PyQt6.QtGui import QAction, QColor, QCursor, QFont, QIcon, QKeyEvent, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import (
     QApplication,
     QMenu,
@@ -226,7 +226,12 @@ class FullUsageWorker(QThread):
 
 class AgyUsagePopup(QWidget):
     def __init__(self) -> None:
-        super().__init__(None, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
+        super().__init__(
+            None,
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint,
+        )
         self.resize(1200, 420)
         self._worker: FullUsageWorker | None = None
         self.setStyleSheet(
@@ -287,6 +292,17 @@ class AgyUsagePopup(QWidget):
         self._worker = FullUsageWorker()
         self._worker.finished_html.connect(self.text_view.setHtml)
         self._worker.start()
+
+    def changeEvent(self, event: QEvent) -> None:
+        if event.type() == QEvent.Type.ActivationChange and not self.isActiveWindow():
+            self.hide()
+        super().changeEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_Escape:
+            self.hide()
+            return
+        super().keyPressEvent(event)
 
 
 class AgyUsageTray(QSystemTrayIcon):
